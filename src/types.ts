@@ -17,6 +17,7 @@ export type SearchInput = {
   startTime: string;
   endTime: string;
   aircraftModel: string;
+  hundredHourMaintenanceDays: number;
 };
 
 export type StatusLevel = "pending" | "active" | "done" | "error";
@@ -68,6 +69,10 @@ export type FleetStatus = {
   adFlag: string;
 };
 
+export type HundredHourForecast =
+  | { state: "before-maintenance" | "after-maintenance"; hoursRemaining: number }
+  | { state: "in-maintenance"; hoursRemaining: null };
+
 export type Candidate = {
   portalId: string;
   portalLabel: string;
@@ -86,8 +91,7 @@ export type Candidate = {
   groundingAlert: boolean;
   inspectionRisk: "unknown" | "low" | "medium" | "high";
   annualOverdue: boolean;
-  hundredHourOverdue: boolean;
-  estimatedHoursToHundredHour: number | null;
+  hundredHourForecast: HundredHourForecast | null;
   fleetStatus: FleetStatus | null;
   notes: string[];
 };

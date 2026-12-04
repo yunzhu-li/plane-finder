@@ -14,6 +14,8 @@
   --button-text: #fff;
   --good: #166534;
   --warn: #92400e;
+  --maintenance-bg: #fef3c7;
+  --maintenance-border: #fbbf24;
   --bad: #991b1b;
   --error: #b91c1c;
   --shadow: rgba(23, 23, 23, 0.06);
@@ -40,6 +42,8 @@
     --button-text: #18181b;
     --good: #4ade80;
     --warn: #fbbf24;
+    --maintenance-bg: #332712;
+    --maintenance-border: #a16207;
     --bad: #f87171;
     --error: #f87171;
     --shadow: rgba(0, 0, 0, 0.28);
@@ -311,6 +315,11 @@ button:disabled {
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 14px;
+}
+
+.candidate.in-maintenance {
+  background: var(--maintenance-bg);
+  border-color: var(--maintenance-border);
 }
 
 .candidate header {

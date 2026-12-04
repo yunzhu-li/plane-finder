@@ -7,6 +7,7 @@ import type {
   Squawk,
   StatusStep,
 } from "../../types";
+import { forecastHundredHour } from "../../lib/hundredHour";
 import { overlapMinutes, requestedMinutes } from "../../lib/time";
 import {
   extractAircraftOptions,
@@ -299,6 +300,7 @@ function rankCandidates(
   detailedSquawkRegs: Set<string>,
 ): Candidate[] {
   const requested = requestedMinutes(input.startTime, input.endTime);
+  const daysAhead = daysBetweenLocalDates(todayLocalDate(), input.desiredDate);
 
   return aircraft
     .map((item) => {
@@ -313,18 +315,21 @@ function rankCandidates(
         return total + 5;
       }, Math.max(0, fleetSquawkCount - aircraftSquawks.length) * 5);
       const availabilityScore = requested > 0 ? (availableMinutes / requested) * 100 : 0;
-      const estimatedHoursToHundredHour = estimateHoursToHundredAtStart(status, input.desiredDate);
+      const currentHoursToHundredHour = status?.hoursToHundredHour ?? null;
+      const hundredHourForecast = forecastHundredHour(currentHoursToHundredHour, daysAhead, input.hundredHourMaintenanceDays);
+      const inMaintenance = hundredHourForecast?.state === "in-maintenance";
+      const hoursToHundredHour = hundredHourForecast ? hundredHourForecast.hoursRemaining : currentHoursToHundredHour;
       const annualOverdue = Boolean(status?.annualDue && isOverdueAt(status.annualDue, input.desiredDate));
-      const hundredHourOverdue = Boolean(status?.hoursToHundredHour != null && status.hoursToHundredHour <= 0);
+      const hundredHourOverdue = currentHoursToHundredHour != null && currentHoursToHundredHour <= 0;
       const groundingAlert = aircraftSquawks.some((squawk) => /grounding alert/i.test(squawk.description));
-      const inspectionRisk = estimateInspectionRisk(item, status, requested / 60, annualOverdue, estimatedHoursToHundredHour);
-      const inspectionPenalty = inspectionPenaltyFor(inspectionRisk, status, annualOverdue, estimatedHoursToHundredHour);
-      const inspectionBonus = status?.hoursToHundredHour == null ? 0 : Math.min(20, Math.max(0, status.hoursToHundredHour / 5));
-      const blockedByMaintenance = annualOverdue || hundredHourOverdue || groundingAlert;
+      const inspectionRisk = inMaintenance ? "high" : estimateInspectionRisk(item, status, requested / 60, annualOverdue, hoursToHundredHour);
+      const inspectionPenalty = inspectionPenaltyFor(inspectionRisk, annualOverdue, hoursToHundredHour);
+      const inspectionBonus = hoursToHundredHour == null ? 0 : Math.min(20, Math.max(0, hoursToHundredHour / 5));
+      const blockedByMaintenance = annualOverdue || hundredHourOverdue || groundingAlert || inMaintenance;
       const viable = Boolean(status) && !blockedByMaintenance && availableMinutes >= requested;
       const squawkSkipReason = squawkDetailsLoaded ? null : "Squawk details skipped because availability is below half of the requested window.";
       const reasons = buildReasons(requested, availableMinutes, aircraftSquawks, inspectionRisk, status, squawkDetailsLoaded, annualOverdue);
-      const notes = buildNotes(requested, availableMinutes, status, annualOverdue, hundredHourOverdue, groundingAlert);
+      const notes = buildNotes(requested, availableMinutes, status, annualOverdue, hundredHourOverdue, groundingAlert, hoursToHundredHour);
 
       return {
         portalId: portal.id,
@@ -343,8 +348,7 @@ function rankCandidates(
         groundingAlert,
         inspectionRisk,
         annualOverdue,
-        hundredHourOverdue,
-        estimatedHoursToHundredHour,
+        hundredHourForecast,
         fleetStatus: status,
         notes,
       };
@@ -353,9 +357,12 @@ function rankCandidates(
 }
 
 function filterAircraftByModel(aircraft: AircraftSchedule[], modelFilter: string): AircraftSchedule[] {
-  const filter = modelFilter.trim().toLowerCase();
-  if (!filter) return aircraft;
-  return aircraft.filter((item) => item.type.toLowerCase().includes(filter));
+  const filters = modelFilter.toLowerCase().split(/[,，]/).map((filter) => filter.trim()).filter(Boolean);
+  if (filters.length === 0) return aircraft;
+  return aircraft.filter((item) => {
+    const model = item.type.toLowerCase();
+    return filters.some((filter) => model.includes(filter));
+  });
 }
 
 function buildReasons(
@@ -384,13 +391,14 @@ function buildNotes(
   annualOverdue: boolean,
   hundredHourOverdue: boolean,
   groundingAlert: boolean,
+  hoursToHundredHour: number | null,
 ): string[] {
   const notes: string[] = [];
   if (!status) notes.push("Not listed in fleet status page");
   if (available < requested) notes.push("Does not cover requested time");
   if (hundredHourOverdue) notes.push("100hr overdue");
-  else if (status?.hoursToHundredHour != null && status.hoursToHundredHour <= requested / 60) notes.push("100hr due during requested booking");
-  else if (status?.hoursToHundredHour != null && status.hoursToHundredHour <= 10) notes.push("100hr due soon");
+  else if (hoursToHundredHour != null && hoursToHundredHour <= requested / 60) notes.push("100hr due during requested booking");
+  else if (hoursToHundredHour != null && hoursToHundredHour <= 10) notes.push("100hr due soon");
   if (annualOverdue) notes.push("Annual overdue");
   if (groundingAlert) notes.push("Grounding alert");
   return [...new Set(notes)];
@@ -401,10 +409,9 @@ function estimateInspectionRisk(
   fleetStatus: FleetStatus | null,
   requestedHours: number,
   annualOverdue: boolean,
-  estimatedHoursToHundredHour: number | null,
+  hoursToHundred: number | null,
 ): Candidate["inspectionRisk"] {
   if (fleetStatus) {
-    const hoursToHundred = estimatedHoursToHundredHour ?? fleetStatus.hoursToHundredHour;
     if (hoursToHundred != null && hoursToHundred <= requestedHours) return "high";
     if (annualOverdue) return "high";
     if (hoursToHundred != null && hoursToHundred <= 10) return "medium";
@@ -415,12 +422,6 @@ function estimateInspectionRisk(
   if (/100\s*hr|annual|inspection|maint/i.test(text)) return "high";
   if (/maint|ground/i.test(text)) return "medium";
   return "unknown";
-}
-
-function estimateHoursToHundredAtStart(status: FleetStatus | null, desiredDate: string): number | null {
-  if (status?.hoursToHundredHour == null) return null;
-  const daysUntilRequestedDate = daysBetweenLocalDates(todayLocalDate(), desiredDate);
-  return status.hoursToHundredHour - daysUntilRequestedDate * 4;
 }
 
 function todayLocalDate(): string {
@@ -446,11 +447,9 @@ function parseLocalDate(value: string): Date | null {
 
 function inspectionPenaltyFor(
   risk: Candidate["inspectionRisk"],
-  fleetStatus: FleetStatus | null,
   annualOverdue: boolean,
-  estimatedHoursToHundredHour: number | null,
+  hoursToHundred: number | null,
 ): number {
-  const hoursToHundred = estimatedHoursToHundredHour ?? fleetStatus?.hoursToHundredHour;
   const hundredHourPenalty = hoursToHundred == null
     ? 0
     : Math.max(0, 25 - hoursToHundred);

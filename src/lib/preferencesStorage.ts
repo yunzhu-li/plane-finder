@@ -1,4 +1,5 @@
 import type { PortalCredentials, SearchInput } from "../types";
+import { defaultHundredHourMaintenanceDays, isValidHundredHourMaintenanceDays } from "./hundredHour";
 
 const STORAGE_KEY = "plane-finder:search-preferences:v1";
 const CREDENTIALS_STORAGE_KEY = "plane-finder:credentials:v1";
@@ -9,7 +10,7 @@ const OLD_SECURE_STORAGE_KEY = "plane-finder:search-input:v1";
 
 export type SearchPreferences = Pick<
   SearchInput,
-  "portalIds" | "desiredDate" | "startTime" | "endTime" | "aircraftModel"
+  "portalIds" | "desiredDate" | "startTime" | "endTime" | "aircraftModel" | "hundredHourMaintenanceDays"
 >;
 
 export async function saveSearchPreferences(input: SearchInput): Promise<void> {
@@ -19,6 +20,7 @@ export async function saveSearchPreferences(input: SearchInput): Promise<void> {
     startTime: input.startTime,
     endTime: input.endTime,
     aircraftModel: input.aircraftModel,
+    hundredHourMaintenanceDays: input.hundredHourMaintenanceDays,
   };
 
   localStorage.setItem(STORAGE_KEY, JSON.stringify(preferences));
@@ -40,6 +42,9 @@ export async function loadSearchPreferences(): Promise<(SearchPreferences & { cr
     ...parsed,
     portalIds: parsed.portalIds || (parsed.portalId ? [parsed.portalId] : []),
     aircraftModel: parsed.aircraftModel || "",
+    hundredHourMaintenanceDays: isValidHundredHourMaintenanceDays(parsed.hundredHourMaintenanceDays)
+      ? parsed.hundredHourMaintenanceDays
+      : defaultHundredHourMaintenanceDays,
     credentials: await loadEncryptedCredentials(),
   };
 }

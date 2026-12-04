@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "preact/hooks";
 import { signal } from "@preact/signals";
 import { portals } from "./config";
 import { Paperless141Adapter } from "./adapters/paperless141/adapter";
+import { defaultHundredHourMaintenanceDays, isValidHundredHourMaintenanceDays } from "./lib/hundredHour";
 import { loadSearchPreferences, saveSearchPreferences } from "./lib/preferencesStorage";
 import { formatMinutes, inferSlotMinutes, minutesFromTime } from "./lib/time";
 import type { Candidate, SearchInput, StatusStep } from "./types";
@@ -10,7 +11,6 @@ import "./styles.css";
 
 const statusSteps = signal<StatusStep[]>([]);
 
-const today = new Date().toISOString().slice(0, 10);
 const timeStepSeconds = 30 * 60;
 const defaultDurationMinutes = 3 * 60;
 
@@ -18,10 +18,11 @@ function App() {
   const [input, setInput] = useState<SearchInput>({
     portalIds: [],
     credentials: Object.fromEntries(portals.map((portal) => [portal.id, { username: "", password: "" }])),
-    desiredDate: today,
+    desiredDate: localDateString(new Date()),
     startTime: "09:00",
     endTime: "11:00",
     aircraftModel: "",
+    hundredHourMaintenanceDays: defaultHundredHourMaintenanceDays,
   });
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [error, setError] = useState("");
@@ -31,12 +32,14 @@ function App() {
     [input.portalIds],
   );
   const timeRangeError = getTimeRangeError(input);
+  const maintenanceDaysInvalid = !isValidHundredHourMaintenanceDays(input.hundredHourMaintenanceDays);
 
   useEffect(() => {
     void loadSearchPreferences()
       .then((saved) => {
         if (saved) setInput((current) => ({
           ...current,
+          ...saved,
           ...freshenStaleTimeRange(saved),
           credentials: { ...current.credentials, ...saved.credentials },
         }));
@@ -47,7 +50,7 @@ function App() {
   }, []);
 
   async function runSearch() {
-    if (timeRangeError) {
+    if (timeRangeError || maintenanceDaysInvalid) {
       return;
     }
     setRunning(true);
@@ -194,12 +197,28 @@ function App() {
           </div>
           {timeRangeError && <p class="error">{timeRangeError}</p>}
 
-          <label>
-            Aircraft model contains
-            <input value={input.aircraftModel} placeholder="Optional, e.g. 172" onInput={(event) => setInput({ ...input, aircraftModel: event.currentTarget.value })} />
-          </label>
+          <div class="grid two">
+            <label>
+              Aircraft models (comma-separated)
+              <input value={input.aircraftModel} placeholder="Optional, e.g. 172, PA-28" onInput={(event) => setInput({ ...input, aircraftModel: event.currentTarget.value })} />
+            </label>
+            <label>
+              100hr maintenance (days)
+              <input
+                type="number"
+                min="0"
+                step="1"
+                required
+                value={Number.isNaN(input.hundredHourMaintenanceDays) ? "" : input.hundredHourMaintenanceDays}
+                aria-invalid={maintenanceDaysInvalid}
+                aria-describedby={maintenanceDaysInvalid ? "maintenance-days-error" : undefined}
+                onInput={(event) => setInput({ ...input, hundredHourMaintenanceDays: event.currentTarget.valueAsNumber })}
+              />
+            </label>
+          </div>
+          {maintenanceDaysInvalid && <p id="maintenance-days-error" class="error">Enter a whole number of maintenance days, 0 or more.</p>}
 
-          <button disabled={running || !canSearch(input)}>{running ? "Searching..." : "Find aircraft"}</button>
+          <button disabled={running || maintenanceDaysInvalid || !canSearch(input)}>{running ? "Searching..." : "Find aircraft"}</button>
           {error && <p class="error">{error}</p>}
         </form>
 
@@ -242,14 +261,22 @@ function hasPortalError(portalId: string): boolean {
   return statusSteps.value.some((step) => step.portalId === portalId && step.level === "error");
 }
 
-function freshenStaleTimeRange(input: Pick<SearchInput, "desiredDate" | "startTime" | "endTime">): Pick<SearchInput, "desiredDate" | "startTime" | "endTime"> {
-  if (!isBeforeCurrentTime(input.desiredDate, input.startTime)) return input;
-
+function freshenStaleTimeRange(
+  { desiredDate, startTime, endTime }: Pick<SearchInput, "desiredDate" | "startTime" | "endTime">,
+): Pick<SearchInput, "desiredDate" | "startTime" | "endTime"> {
   const now = new Date();
+  const today = localDateString(now);
+  if (desiredDate && desiredDate < today) {
+    return { desiredDate: today, startTime, endTime };
+  }
+
+  const savedStart = parseLocalDateTime(desiredDate, startTime);
+  if (!savedStart || savedStart.getTime() >= now.getTime()) return { desiredDate, startTime, endTime };
+
   const start = roundUpToThirtyMinutes(now.getHours() * 60 + now.getMinutes());
   if (start + defaultDurationMinutes < 24 * 60) {
     return {
-      desiredDate: localDateString(now),
+      desiredDate: today,
       startTime: formatMinutes(start),
       endTime: formatMinutes(start + defaultDurationMinutes),
     };
@@ -262,11 +289,6 @@ function freshenStaleTimeRange(input: Pick<SearchInput, "desiredDate" | "startTi
     startTime: "00:00",
     endTime: formatMinutes(defaultDurationMinutes),
   };
-}
-
-function isBeforeCurrentTime(date: string, endTime: string): boolean {
-  const parsed = parseLocalDateTime(date, endTime);
-  return Boolean(parsed && parsed.getTime() < Date.now());
 }
 
 function parseLocalDateTime(date: string, time: string): Date | null {
@@ -375,57 +397,79 @@ function ResultGroup({ title, candidates, empty }: { title: string; candidates: 
       {candidates.length === 0 && <p class="muted">{empty}</p>}
       <div class="cards">
         {candidates.map((candidate) => (
-          <article class="candidate" key={`${candidate.portalId}-${candidate.aircraft.reg}`}>
-            <header>
-              <div>
-                <h3>{candidate.summary || candidate.aircraft.reg}</h3>
-                <p>{candidate.summary ? candidate.portalLabel : `${candidate.portalLabel} · ${candidate.aircraft.type}`}</p>
-              </div>
-            </header>
-            {candidate.summary
-              ? null
-              : (
-                <>
-            <div class="facts">
-              <Fact
-                label="Availability"
-                value={coverageValue(candidate.availableMinutes, candidate.requestedMinutes)}
-                detail={partialAvailabilityDetail(candidate)}
-                tone={candidate.availableMinutes >= candidate.requestedMinutes ? "good" : candidate.availableMinutes >= candidate.requestedMinutes / 2 ? "warn" : "bad"}
-                detailTone="neutral"
-              />
-              <SquawkFact candidate={candidate} />
-              <Fact
-                label="Maintenance risk"
-                value={candidate.inspectionRisk === "unknown" ? "not found" : candidate.inspectionRisk}
-                tone={riskTone(candidate.inspectionRisk)}
-              />
-              <Fact
-                label="Time to 100hr"
-                value={candidate.fleetStatus?.hoursToHundredHour == null ? "not listed" : candidate.fleetStatus.hoursToHundredHour.toFixed(1)}
-                detail={candidate.estimatedHoursToHundredHour == null || candidate.hundredHourOverdue ? undefined : `Est. at start: ${candidate.estimatedHoursToHundredHour.toFixed(1)}`}
-                detailTone={hundredHourTone(candidate.estimatedHoursToHundredHour)}
-                tone={hundredHourTone(candidate.fleetStatus?.hoursToHundredHour)}
-              />
-              {candidate.annualOverdue && candidate.fleetStatus?.annualDue && (
-                <Fact
-                  label="Annual"
-                  value={`${candidate.fleetStatus.annualDue} overdue`}
-                  tone="bad"
-                />
-              )}
-            </div>
-            {candidate.notes.length > 0 && (
-              <div class="notes">
-                {candidate.notes.map((note) => <span key={note} class={`note ${noteTone(note)}`}>{note}</span>)}
-              </div>
-            )}
-                </>
-              )}
-          </article>
+          <ResultCard candidate={candidate} key={`${candidate.portalId}-${candidate.aircraft.reg}`} />
         ))}
       </div>
     </section>
+  );
+}
+
+function ResultCard({ candidate }: { candidate: Candidate }) {
+  const inMaintenance = candidate.hundredHourForecast?.state === "in-maintenance";
+  return (
+    <article class={inMaintenance ? "candidate in-maintenance" : "candidate"}>
+      <header>
+        <div>
+          <h3>{candidate.summary || candidate.aircraft.reg}</h3>
+          <p>{candidate.summary ? candidate.portalLabel : `${candidate.portalLabel} · ${candidate.aircraft.type}`}</p>
+        </div>
+      </header>
+      {!candidate.summary && (
+        <>
+          <div class="facts">
+            {inMaintenance
+              ? <Fact label="Availability" value="Est. unavailable" tone="warn" />
+              : (
+                <Fact
+                  label="Availability"
+                  value={coverageValue(candidate.availableMinutes, candidate.requestedMinutes)}
+                  detail={partialAvailabilityDetail(candidate)}
+                  tone={candidate.availableMinutes >= candidate.requestedMinutes ? "good" : candidate.availableMinutes >= candidate.requestedMinutes / 2 ? "warn" : "bad"}
+                />
+              )}
+            <SquawkFact candidate={candidate} />
+            <Fact
+              label="Maintenance risk"
+              value={candidate.inspectionRisk === "unknown" ? "not found" : candidate.inspectionRisk}
+              tone={inMaintenance && !candidate.annualOverdue ? "warn" : riskTone(candidate.inspectionRisk)}
+            />
+            <HundredHourFact candidate={candidate} />
+            {candidate.annualOverdue && candidate.fleetStatus?.annualDue && (
+              <Fact label="Annual" value={`${candidate.fleetStatus.annualDue} overdue`} tone="bad" />
+            )}
+          </div>
+          {candidate.notes.length > 0 && (
+            <div class="notes">
+              {candidate.notes.map((note) => <span key={note} class={`note ${noteTone(note)}`}>{note}</span>)}
+            </div>
+          )}
+        </>
+      )}
+    </article>
+  );
+}
+
+function HundredHourFact({ candidate }: { candidate: Candidate }) {
+  const currentHours = candidate.fleetStatus?.hoursToHundredHour;
+  const forecast = candidate.hundredHourForecast;
+  const highlightMaintenance = forecast && forecast.state !== "before-maintenance";
+  let detail: string | undefined;
+  if (forecast?.state === "in-maintenance") {
+    detail = "Estimated 100hr maintenance";
+  } else if (forecast) {
+    detail = `Est. at start: ${forecast.hoursRemaining.toFixed(1)}`;
+    if (forecast.state === "after-maintenance") {
+      detail += " (assumes inspection complete)";
+    }
+  }
+  return (
+    <Fact
+      label="Time to 100hr"
+      value={currentHours == null ? "not listed" : currentHours.toFixed(1)}
+      detail={detail}
+      detailTone={highlightMaintenance ? "warn" : hundredHourTone(forecast?.hoursRemaining)}
+      tone={highlightMaintenance ? "warn" : hundredHourTone(currentHours)}
+    />
   );
 }
 
